@@ -12,3 +12,6 @@ tde
 
 # part. gabriel.03
 - Eu fiz a casa.
+
+# part. glaucia 04
+- Adicionei animações no lago e na chaminé
