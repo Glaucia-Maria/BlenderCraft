@@ -60,6 +60,7 @@ MATS = {
     "yellow": make_mat("yellow", (0.95, 0.85, 0.15)),
     "red":    make_mat("red",    (0.85, 0.12, 0.10)),
     "water":  make_mat("water",  (0.05, 0.30, 0.85), rough=0.05, alpha=0.7),
+    "fumaca": make_mat("fumaca", (0.60, 0.60, 0.62), alpha=0.6),
 }
 
 _w = next((n for n in MATS["water"].node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
@@ -108,6 +109,7 @@ def criar_terreno():
     largura_lago = 3.2
     nivel_agua = 2
     arvores_plantadas = []
+    celulas_agua = []
 
     mesh_base = bpy.data.meshes.new("CuboBase")
     bm = bmesh.new()
@@ -153,13 +155,7 @@ def criar_terreno():
             colecao.objects.link(topo)
 
             if altura < nivel_agua:
-                altura_agua = (nivel_agua - altura) - 0.1
-                m_agua = mesh_base.copy()
-                m_agua.materials.append(MATS["water"])
-                agua = bpy.data.objects.new("Agua", m_agua)
-                agua.location = (x, y, altura + (altura_agua / 2))
-                agua.scale.z = altura_agua
-                colecao.objects.link(agua)
+                celulas_agua.append((x, y))
 
             longe_das_bordas = 2 <= x <= (tamanho - 3) and 2 <= y <= (tamanho - 3)
             if nome_topo == "Grama" and longe_das_bordas:
@@ -168,6 +164,112 @@ def criar_terreno():
                     if not muito_perto:
                         criar_arvore(x, y, altura, mesh_base, colecao)
                         arvores_plantadas.append((x, y))
+        # CRIAÇÃO DA SUPERFÍCIE CONTÍNUA DA ÁGUA
+
+    vertices = []
+    faces = []
+    vertices_index = {}
+
+    subdivisoes = 4
+    nivel_superficie = nivel_agua - 0.05
+
+    for x, y in celulas_agua:
+
+        for i in range(subdivisoes + 1):
+            for j in range(subdivisoes + 1):
+                px = x - 0.5 + i / subdivisoes
+                py = y - 0.5 + j / subdivisoes
+                chave = (round(px, 5), round(py, 5))
+
+                if chave not in vertices_index:
+                    vertices_index[chave] = len(vertices)
+                    vertices.append((px, py, nivel_superficie))
+
+        # Cria as faces da superfície
+        for i in range(subdivisoes):
+            for j in range(subdivisoes):
+                x1 = x - 0.5 + i / subdivisoes
+                y1 = y - 0.5 + j / subdivisoes
+                x2 = x1 + 1 / subdivisoes
+                y2 = y1 + 1 / subdivisoes
+
+                v1 = vertices_index[(round(x1, 5), round(y1, 5))]
+                v2 = vertices_index[(round(x2, 5), round(y1, 5))]
+                v3 = vertices_index[(round(x2, 5), round(y2, 5))]
+                v4 = vertices_index[(round(x1, 5), round(y2, 5))]
+
+                faces.append((v1, v2, v3, v4))
+
+    # Cria a malha
+    mesh_agua = bpy.data.meshes.new("SuperficieAgua")
+    mesh_agua.from_pydata(vertices, [], faces)
+    mesh_agua.update()
+    mesh_agua.materials.append(MATS["water"])
+
+    # Suaviza a superfície
+    for polygon in mesh_agua.polygons:
+        polygon.use_smooth = True
+
+    objeto_agua = bpy.data.objects.new(
+        "AguaSuperficie",
+        mesh_agua
+    )
+
+    colecao.objects.link(objeto_agua)
+
+    # MODIFICADOR DE ONDAS (CORRENTEZA)
+    ondas = objeto_agua.modifiers.new(
+        name="Correnteza da Agua",
+        type='WAVE'
+    )
+
+    # Usando só o eixo Y as ondas andam em um sentido só
+    ondas.use_x = False
+    ondas.use_y = True
+
+    ondas.height = 0.03
+    ondas.width = 1.5
+    ondas.narrowness = 1.5
+    ondas.speed = 0.1
+
+    ondas.start_position_y = 0
+
+    # Valor negativo para o lago já começar com ondas no frame 1
+    ondas.time_offset = -300
+
+    # ESPUMA PARA MOSTRAR A CORRENTEZA
+    quantidade_espuma = 25
+
+    for n in range(quantidade_espuma):
+        m_espuma = mesh_base.copy()
+        m_espuma.materials.append(MATS["wh"])
+        espuma = bpy.data.objects.new("Espuma", m_espuma)
+        espuma.scale = (0.08, 0.35, 0.02)
+        colecao.objects.link(espuma)
+
+        inicio = n / quantidade_espuma
+        desvio = random.uniform(-1.5, 1.5)
+
+        for frame in range(1, 121):
+            progresso = (inicio + (frame - 1) / 120) % 1
+
+            # percorre o lago de y = 3 até y = 26
+            y = 3 + progresso * 23
+            x = (tamanho / 2) + math.sin(y * 0.25) * 6.5 + desvio
+
+            espuma.location = (x, y, nivel_superficie + 0.04)
+            espuma.keyframe_insert(data_path="location", frame=frame)
+
+            # vira a espuma na direção da curva
+            espuma.rotation_euler.z = -math.atan(math.cos(y * 0.25) * 1.6)
+            espuma.keyframe_insert(data_path="rotation_euler", frame=frame)
+
+    # Configuração da animação
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = 120
+    bpy.context.scene.render.fps = 24
+
+    bpy.context.scene.frame_set(1)
 
     bpy.data.meshes.remove(mesh_base)
 
@@ -288,3 +390,56 @@ def criar_casa(x0, y0):
     bpy.data.meshes.remove(mesh_base)
 
 criar_casa(2, 22)
+
+# 5. FUMAÇA DA CHAMINÉ
+def criar_fumaca(x0, y0):
+    colecao = bpy.context.scene.collection
+    quantidade = 10
+
+    mesh_base = bpy.data.meshes.new("CuboBaseFumaca")
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bm.to_mesh(mesh_base)
+    bm.free()
+
+    # mesma conta do nível da casa
+    nivel_base = max(altura_terreno(x0 + i, y0 + j)
+                     for i in range(5) for j in range(5))
+
+    # posição do topo da chaminé
+    x_chamine = x0 + 3
+    y_chamine = y0 + 1
+    z_chamine = nivel_base + 8
+
+    for n in range(quantidade):
+        m_fumaca = mesh_base.copy()
+        m_fumaca.materials.append(MATS["fumaca"])
+        fumaca = bpy.data.objects.new("Fumaca", m_fumaca)
+        colecao.objects.link(fumaca)
+
+        inicio = n / quantidade
+        desvio_x = random.uniform(-0.3, 0.3)
+        desvio_y = random.uniform(-0.3, 0.3)
+
+        for frame in range(1, 121):
+            # vai de 0 (saindo da chaminé) até 1 (sumindo no alto)
+            progresso = (inicio + (frame - 1) / 120) % 1
+
+            # sobe e é levada um pouco para o lado, como se tivesse vento
+            x = x_chamine + progresso * 1.5 + desvio_x * progresso
+            y = y_chamine + desvio_y * progresso
+            z = z_chamine + progresso * 5
+
+            # cresce enquanto sobe e diminui no final
+            tamanho = 0.3 + progresso * 0.6
+            if progresso > 0.75:
+                tamanho = tamanho * (1 - progresso) / 0.25
+
+            fumaca.location = (x, y, z)
+            fumaca.scale = (tamanho, tamanho, tamanho)
+            fumaca.keyframe_insert(data_path="location", frame=frame)
+            fumaca.keyframe_insert(data_path="scale", frame=frame)
+
+    bpy.data.meshes.remove(mesh_base)
+
+criar_fumaca(2, 22)
